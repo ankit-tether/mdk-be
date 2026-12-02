@@ -1,6 +1,6 @@
 # Sentinel Brain Agent Harness (HLD)
 
-> **Version:** 0.3.0  |  **Date:** 2026-11-24  |  **Status:** Draft
+> **Version:** 0.5.0  |  **Date:** 2026-11-25  |  **Status:** Draft
 >
 > Requirement IDs refer to [requirements.md](./requirements.md).
 
@@ -11,7 +11,7 @@ is not repeated here:
 | ------------------------------------------------------- | ----------------------------------------------------------- | ------------------- |
 | [Detector engine](./hld-detector-engine.md)             | Rules, findings, the findings log, evidence, `replay`       | Detector HLD        |
 | [Site topology graph](./hld-site-topology-graph.md)     | Device relationships, edge types, the `topology_*` tools    | Topology HLD        |
-| [Hardware docs library](./hld-hardware-docs.md)         | Manuals and runbooks as excerpts, the `docs_*` tools        | Docs HLD            |
+| [Hardware docs library](./hld-hardware-docs.md)         | Manuals, playbooks and operator notes, the `docs_*` tools   | Docs HLD            |
 
 ## 1. Why
 
@@ -143,7 +143,7 @@ sources are those in the flow diagram.
 | --------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | Past related findings | Findings log views (by key, by rule)                                   | Same key, same rule, or a topology neighbour, within a lookback window; with labels and repair outcomes where they exist (L-3, L-4) |
 | Raw events            | Evidence copied into the findings log; live readings through the Kernel | The finding's own devices, plus the devices GraphRAG correlation selects (§5.1)             |
-| Hardware docs         | The hardware docs library, through its tools (docs HLD §6.3)           | Device model, the rule's domain and the error codes in the readings (§5.2)                   |
+| Hardware docs         | The hardware docs library, through its tools (docs HLD §6.3)           | Device model, the rule's description and the error codes in the readings (§5.2)              |
 | Active reports        | The harness's report store (§8)                                        | Open reports whose devices or topology ancestors overlap the group's                         |
 
 ### 5.1 GraphRAG correlation
@@ -168,38 +168,52 @@ docs HLD. The harness reads it at four points:
 
 | When                                  | What the harness asks                                                                                  | Tool          |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------ | ------------- |
-| Context assembly, every run           | The meaning and action of each error code in the group's evidence readings                              | `docs_code`   |
 | Context assembly, every run           | Troubleshooting and procedure excerpts for the device models in the group, and for the shared upstream device that GraphRAG correlation found | `docs_search` |
-| Agent loop, when the agent chooses    | A procedure or a vendor limit for a cause it is considering and the pack doesn't cover                  | `docs_search`, `docs_excerpt` |
-| Rule proposer (§7.2)                  | Vendor limits (`kind: spec`) for the metrics a draft rule reads                                         | `docs_search` |
+| Context assembly, every run           | Excerpts that mention each error code in the group's evidence readings                                  | `docs_search` |
+| Context assembly, only as a fallback  | The vendor's website, when a search above returned nothing for a model or an error code                 | `docs_web_search` |
+| Agent loop, when the agent chooses    | A procedure or a vendor limit for a cause it is considering and the pack doesn't cover                  | `docs_search`, `docs_excerpt`, then `docs_web_search` |
+| Rule proposer (§7.2)                  | Vendor limits for the metrics a draft rule reads                                                        | `docs_search` |
 
 **How the first search is built.** The harness builds it in code, with no model call:
 
 - `deviceId`: one device per distinct model in the group, at most three models, the leading
   finding's first
-- `domain`: the first part of the rule ID, such as `thermal` or `cooling`. If that part is not a
-  docs domain, as with `anomaly`, the search runs without a domain filter
-- `query`: the rule's description and the names of the metrics it reads
+- `query`: the rule's description in plain words, with the names of the metrics it reads. The
+  library searches by meaning, so the query describes the problem and carries no filters
 
 **The shared upstream device matters most.** When 100 miners on one loop run hot, the useful
 procedure is the cooling unit's, not the miner's. The search for the upstream device's model is
 made first and its excerpts are placed first in the pack.
 
+**The vendor's website is a fallback.** The harness and the agent try the library first and call
+`docs_web_search` only when it has no useful answer. Web search is off unless the site enables it
+(docs HLD §6.2); when it is off or the site is offline, the run continues without it. The search
+terms the harness sends are the error code or the rule's description, never device IDs or readings.
+
 **How the excerpts are used**
 
-- Each step in a report's `checks` that comes from a document cites its excerpt: document, version,
-  section and page. The citations are stored in the report's `sources`
+- Each step in a report's `checks` that comes from a document cites its excerpt: document, version
+  and page. The citation and a copy of the excerpt's text are stored in the report's `sources`,
+  because the library keeps only the current version of a document searchable
 - Numbers in an excerpt, such as a vendor limit, are part of the verified set, so the report may
   quote them (§7.1)
+- A step that comes from a web excerpt is cited by URL and fetch date, and the report marks it as
+  taken from the vendor's website and not reviewed on site
+
+**Operator notes come back as docs.** When an operator closes a report and confirms a note on it,
+the harness sends the note to the library as a playbook entry for the device models in the report
+(docs HLD §3). Later runs on the same models find it through `docs_search`, like any other excerpt
+(N-5).
 
 **When docs are not used**
 
 - A `finding.closed` update and the report status changes that follow it
-- A model with no documents: the pack says so, and the report is still written, from the readings
-  and the topology rules. The report states that no vendor procedure was available
+- Neither the library nor the website has anything for the model: the pack says so, and the report
+  is still written, from the readings and the topology rules. The report states that no vendor
+  procedure was available
 
-The template report of a failed run (§6.2) still includes the error code meanings and the excerpt
-citations, because the pack is built before the model runs.
+The template report of a failed run (§6.2) still includes the excerpt citations, because the pack
+is built before the model runs.
 
 ### 5.3 The pack
 
@@ -208,7 +222,7 @@ citations, because the pack is built before the model runs.
 | Findings in the group | Rule ID and description, key, severity, role, times, params               | 800             |
 | Correlated readings   | The §5.1 output                                                           | 1,500           |
 | Past related findings | Up to 10, most similar first, with outcomes                               | 1,000           |
-| Hardware docs         | Error code meanings first, then up to 5 excerpts (§5.2)                   | 1,500           |
+| Hardware docs         | Up to 5 excerpts, library ones first, web ones marked (§5.2)              | 1,500           |
 | Active reports        | Up to 3 candidates to merge into: title, devices, suspected cause         | 700             |
 
 The total stays under 6k tokens, leaving room for skills, tool calls and the answer inside a 16k
@@ -229,7 +243,7 @@ sequenceDiagram
   H->>H: debounce and group
   H->>G: topology_context for the group's keys
   H->>FL: past findings and evidence
-  H->>D: docs_code and docs_search for the group's models
+  H->>D: docs_search for the group's models and error codes
   H->>S: active reports that overlap
   H->>A: context pack + skill list
   loop until done or a limit is reached
@@ -256,7 +270,7 @@ All tools are read-only. The agent gets two sets:
 | Tools                                                    | Defined in       |
 | -------------------------------------------------------- | ---------------- |
 | `topology_context`, `topology_traverse`, `topology_find` | Topology HLD §8  |
-| `docs_search`, `docs_code`, `docs_excerpt`               | Docs HLD §6.3    |
+| `docs_search`, `docs_excerpt`, `docs_web_search`         | Docs HLD §6.3    |
 
 **New, owned by the harness**
 
@@ -314,7 +328,7 @@ doesn't exist. A report is never duplicated (X-8).
 | `unexplained`       | Symptoms in the group that no fault explains (X-4)                               |
 | `summary`, `checks` | Plain-language text: what seems wrong and what to check first (O-3)              |
 | `safety`            | Set when a finding points to a safety risk (S-3)                                 |
-| `sources`           | The hardware doc excerpts cited in `checks`: document, version, section, page    |
+| `sources`           | The excerpts cited in `checks`, each with a copy of its text: document, version and page, or URL and fetch time for a web excerpt |
 | `runs`              | The run IDs that wrote or changed it, each with its context pack and model       |
 
 **Output checks.** Before a report is written:
@@ -364,6 +378,9 @@ All stores live under the app's `config.dataDir`, next to the findings log (R-7)
 - **Own grant.** The harness reads with the Sentinel app's service account; every read is checked
   by the site's RBAC (S-2).
 - **Read-only.** No tool sends a command or writes to the findings log or the topology graph.
+- **One outbound path.** The only tool that reaches the internet is `docs_web_search`, which is
+  opt-in per site and limited to vendor domains (docs HLD §6.2). Everything else stays on the site
+  box.
 - **Retrieved text is data.** Anything a tool returns is escaped and never treated as
   instructions.
 - **Auditable.** Every report and proposal links to the runs that produced it, and each run stores

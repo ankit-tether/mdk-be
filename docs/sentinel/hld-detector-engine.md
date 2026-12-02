@@ -1,6 +1,6 @@
 # Sentinel detector engine and findings (HLD)
 
-> **Version:** 0.6.0  |  **Date:** 2026-11-10  |  **Status:** Draft
+> **Version:** 0.7.0  |  **Date:** 2026-12-02  |  **Status:** Draft
 
 ## 1. Why
 
@@ -241,7 +241,7 @@ module.exports = rule({
 | `version`     | Integer, bumped on every change; findings record `id@version`                           |
 | `role`        | `symptom` (default) or `fault`; see below                                               |
 | `severity`    | `P1` to `P4`                                                                            |
-| `keyBy`       | `device`, `container`, `upstream(<medium>)` or `site`; what one evaluation is about     |
+| `keyBy`       | `device`, `container`, `upstream(<edge type>)` or `site`; what one evaluation is about (§7) |
 | `inputs`      | Named series (`family`, `brand`, `model`, `metric`, `history`) or other rules' findings |
 | `params`      | Named values `when` reads                                                               |
 | `tunable`     | `[min, max]` per param operators may change                                             |
@@ -255,7 +255,7 @@ module.exports = rule({
 | Role      | Answers           | Usually reads               | Example                                                            |
 | --------- | ----------------- | --------------------------- | ------------------------------------------------------------------ |
 | `symptom` | What looks wrong? | Telemetry                   | `thermal.chip_temp.above_limit`: a miner is too hot                |
-| `fault`   | Why is it wrong?  | Symptom findings            | `cooling.flow_restricted`: the hot miners all share one coolant loop |
+| `fault`   | Why is it wrong?  | Symptom findings            | `cooling.flow_restricted`: the hot miners are all cooled by one unit |
 
 The role is only a label: the engine evaluates both kinds the same way. It is used for one thing,
 the unexplained view (§8.3): every open symptom that no open fault explains. A long list shows where
@@ -264,11 +264,12 @@ a new fault rule is needed.
 ### 4.2 What `when` receives
 
 `ctx` is frozen. It holds one entry per input, plus `params`, `key`, `at` (event time) and, for
-topology keys, `node` (`id`, `class`, `fed`, `redundancy`).
+topology keys, `node` (`id`, `family`, `fed`).
 
 **How inputs are shaped.** With `keyBy: 'device'`, a series input is that device's series. With a
-topology key, the node's own device (a container's controller, a loop's flow sensor) arrives as one
-series, and the devices it contains or feeds arrive as an array, resolved through the site model.
+topology key, the key device's own readings (a container's controller, a cooling unit) arrive as one
+series, and the devices it contains or feeds arrive as an array, resolved through the site model
+(§7).
 A findings input (`{ findings: ['rule.id', ...] }`) arrives as the array of those rules' open findings
 under the key.
 
@@ -325,14 +326,14 @@ module.exports = rule({
 ```
 
 ```js
-// rules/faults/cooling-flow-restricted.js: hot miners on one loop, the rest of the site normal
+// rules/faults/cooling-flow-restricted.js: hot miners on one cooling unit, the rest of the site normal
 module.exports = rule({
   id: 'cooling.flow_restricted',
-  description: 'Coolant flow on this loop is likely restricted: several miners it feeds run hot while power is normal',
+  description: 'Coolant flow from this cooling unit is likely restricted: several miners it cools run hot while power is normal',
   version: 3,
   role: 'fault',
   severity: 'P2',
-  keyBy: 'upstream(feeds.coolant)',
+  keyBy: 'upstream(COOLS)',
   inputs: {
     hot: { findings: ['thermal.chip_temp.above_limit', 'thermal.chip_temp.above_peers'] },
     power: { findings: ['power.psu_input.undervoltage'] }
@@ -360,7 +361,6 @@ A rule is admitted only when all of these hold:
 
 A rule that fails stays out of the rule set; the engine keeps running the previous version and
 reports the error.
-                        |
 
 ## 5. Engine runtime
 
@@ -414,6 +414,29 @@ Episodes carry over for a rule whose `id` and `version` are unchanged, including
 change. A new `version` starts with fresh episodes; its inputs are already in the buckets if another
 rule declared them, and otherwise fill in as data arrives, with `covered()` keeping the rule quiet.
 
+## 7. Site model
+
+The site model is the published [site topology graph](./hld-site-topology-graph.md). The engine
+reads it; it keeps no relationship data of its own.
+
+| Lookup                  | Used for                                    | Read from the graph as                                             |
+| ----------------------- | ------------------------------------------- | ------------------------------------------------------------------ |
+| Devices in a container  | `keyBy: 'container'`                        | Devices reached down `CONTAINS` from the container device          |
+| Upstream device         | `keyBy: 'upstream(<edge type>)'`            | The nearest Device reached up that edge type, such as `COOLS`      |
+| Devices fed             | `node.fed` and the array inputs of the key  | Devices reached down that edge type and `CONTAINS` from the key    |
+
+- **Rules see Device nodes only.** The graph also holds declared Asset nodes, such as a cooling
+  loop or a pump that no Worker reports (topology HLD §3.2). An Asset is never a key and never an
+  input: a rule can only be about something that has readings. A walk passes through Assets to the
+  nearest Device, so `upstream(COOLS)` of a miner on loop L1 is the cooling unit that feeds L1
+- **`site` is not a node.** `keyBy: 'site'` is one evaluation over every device the inputs select
+- **Edge types come from the topology config** (topology HLD §4). A rule names the edge type it
+  walks, using the default types the app ships
+- **One revision per evaluation.** The engine loads the graph at start and after each publish. Each
+  finding records the `topologyRevision` it was evaluated with, and a replay or backtest reads that
+  revision from the topology revision log (topology HLD §10.1), so the same readings still give the
+  same findings after the map changes
+
 ## 8. Findings
 
 ### 8.1 The finding record
@@ -423,7 +446,8 @@ rule declared them, and otherwise fill in as data arrives, with `covered()` keep
 | `id`          | Hash of `rule@version`, `key` and `firstSeen`; the same on every replay  |
 | `rule`        | `ruleId@version`                                                         |
 | `params`      | The parameter values the rule ran with                                   |
-| `key`         | What the finding is about: a device, a container or an upstream node     |
+| `key`         | What the finding is about: a device, a container or an upstream device   |
+| `topologyRevision` | The revision of the site model it was evaluated with (§7)           |
 | `severity`, `role`, `status` | From the rule and its lifecycle status (§6.1)             |
 | `firstSeen`   | When `when` first held                                                   |
 | `openedAt`, `closedAt` | When the `for` and `clear.for` durations were met               |
