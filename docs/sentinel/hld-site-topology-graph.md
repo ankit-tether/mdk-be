@@ -1,6 +1,6 @@
 # Site Topology Graph — Authoring and GraphRAG Context (HLD)
 
-> **Version:** 0.6.0  |  **Date:** 2026-12-02  |  **Status:** Draft
+> **Version:** 0.6.1  |  **Date:** 2026-12-03  |  **Status:** Draft
 
 ---
 
@@ -526,6 +526,16 @@ map follows the work.
 finding's nodes into its context pack (harness HLD §5.4).
 - **Stored** in an append-only log (Hypercore) next to the revision history.
 
-**Deferred: automatic before and after.** Measuring a change against machines it did not touch
-needs this log and the revision history first. The measurement itself is not in the first version.
+**Deferred: automatic before and after.** Measuring a change against machines it did not touch is
+not in the first version. What the measurement needs is kept from the first version, so a change
+made now can still be measured later:
+
+- **The change**, in this log, with the nodes it touched and the time.
+- **The map at that time**, in the revision history (§10.1). It gives the machines the change
+touched and the comparable ones it did not.
+- **The raw telemetry on both sides of the change.** Raw readings are kept for at least 90 days
+(R-2). The deferral depends on this: without the raw readings there is nothing to measure.
+- **Open: changes older than 90 days.** A change can be measured only while its raw readings
+exist. Whether to keep raw readings longer, or to copy the readings around each logged change the
+way evidence is copied for a finding (R-3), is not decided.
 
